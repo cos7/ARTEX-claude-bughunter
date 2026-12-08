@@ -6,7 +6,7 @@
 
 **ARTEX, with its agents running on your Claude subscription instead of a pay-per-token API key.**
 
-[Bridge guide](docs/claude-oauth.md) · [Sidecar protocol](sidecar/claude-bridge/PROTOCOL.md) · [Upstream ARTEX](https://github.com/BaaRai/ARTEX) · [Install guide](INSTALL.md)
+[中文](README.zh.md) · [Bridge guide](docs/claude-oauth.md) · [Sidecar protocol](sidecar/claude-bridge/PROTOCOL.md) · [Upstream ARTEX](https://github.com/BaaRai/ARTEX) · [Install guide](INSTALL.md)
 
 </div>
 
@@ -62,49 +62,36 @@ diff small so new releases merge without a fight, and upstream's docs apply as w
 
 ## Quick start (Docker)
 
-You need Docker with Compose v2 and buildx, and the Claude Code CLI on any machine with a browser
-(only to create the token).
+Requires Docker (Compose v2, buildx) and the Claude Code CLI.
 
 ```bash
 git clone https://github.com/cos7/ARTEX-claude-bughunter.git
 cd ARTEX-claude-bughunter
 cp .env.example .env
-# in .env: set POSTGRES_PASSWORD, and ARTEX_RUNNER_TOKEN to the output of `openssl rand -hex 32`
+# .env: POSTGRES_PASSWORD=<password>, ARTEX_RUNNER_TOKEN=<output of: openssl rand -hex 32>
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
 
-Both build commands are needed: the runner starts a worker and an egress proxy per task from
-those images, and `docker compose up --build` does not build them. `./install.sh` does the same
-steps for you. Build from this checkout; `docker-compose.ghcr.yml` pulls upstream's images,
-which don't contain the bridge.
-
-On Docker Desktop (Windows or macOS) start with the Desktop overlay instead, or the `artex`
-container restarts in a loop on the isolation self-test, and keep the same `-f` pair for every
-later `docker compose` command
-([details](INSTALL.md#docker-desktop-on-windows-and-macos)):
+Docker Desktop (Windows, macOS): replace `docker compose up -d` with the line below, and pass
+the same two `-f` files to every later `docker compose` command.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Then:
+`docker-compose.ghcr.yml` pulls upstream images without the bridge; build locally as above.
 
-1. Open http://localhost:8787, paste the setup token from the log and choose a password.
-2. Run `claude setup-token` and copy the token it prints.
-3. In **System → LLM**, add a profile with format **Claude OAuth** and paste the token into
-   `CLAUDE_CODE_OAUTH_TOKEN`. The token is only ever read from the profile: setting it in
-   `.env` or logging in `claude` on the server does nothing. The model list comes from the
-   Anthropic Models API; the default is `opus` at `high` effort.
-4. Click **Test connection** (one real call), activate the profile or bind it to the roles you
-   want, and start a task.
+1. Open http://localhost:8787, paste the setup token, set a password.
+2. Run `claude setup-token` and copy the token.
+3. **System → LLM** → new profile, format **Claude OAuth**, paste the token into
+   `CLAUDE_CODE_OAUTH_TOKEN`.
+4. **Test connection**, activate the profile or bind it to roles, start a task.
 
-Running from source instead: build the sidecar once with
-`cd sidecar/claude-bridge && npm ci && npm run build` (Node 22), then follow upstream's
-[install guide](INSTALL.md). Everything else about the bridge, including what happens when a
-usage window runs out, is in [docs/claude-oauth.md](docs/claude-oauth.md).
+From source: `cd sidecar/claude-bridge && npm ci && npm run build` (Node 22), then [INSTALL.md](INSTALL.md).
+Bridge details: [docs/claude-oauth.md](docs/claude-oauth.md).
 
 ## What the fork changes
 
