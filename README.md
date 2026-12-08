@@ -4,7 +4,7 @@
 
 # ARTEX · Claude subscription bridge
 
-**Upstream [ARTEX](https://github.com/BaaRai/ARTEX), plus a bridge that runs it on your Claude Code subscription.**
+**ARTEX, with its agents running on your Claude subscription instead of a pay-per-token API key.**
 
 [Bridge guide](docs/claude-oauth.md) · [Sidecar protocol](sidecar/claude-bridge/PROTOCOL.md) · [Upstream ARTEX](https://github.com/BaaRai/ARTEX) · [Install guide](INSTALL.md)
 
@@ -13,18 +13,20 @@
 
 ## What this is
 
-ARTEX is a self-hosted, multi-agent penetration testing platform: a planner splits a goal into
-intents, sandboxed workers run real tools, and findings stay bound to the traffic that proves
-them. Upstream supports Anthropic/OpenAI-compatible APIs and Ollama, all billed per token.
+[ARTEX](https://github.com/BaaRai/ARTEX) is a self-hosted pentest platform where a planner breaks
+a goal into smaller pieces of work, sandboxed workers run real tools against the target, and every
+finding stays tied to the traffic that proves it. Upstream talks to Anthropic or OpenAI-compatible
+APIs, or a local Ollama, and an autonomous run burns through a lot of tokens.
 
-This fork adds one thing: a **`claude-oauth` LLM format**. Each ARTEX role keeps a session in
-the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), which runs the
-unmodified Claude Code CLI logged in with your subscription, so model calls count against your
-Claude plan's usage windows instead of an API bill. Everything above the model call (tools,
-sandbox, scope, approvals, budgets, compaction, evidence) is upstream ARTEX, unchanged.
+This fork lets you point those agents at a Claude subscription instead. It adds a `claude-oauth`
+LLM format: each ARTEX role gets its own session in the
+[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), which runs the stock Claude
+Code CLI with a `claude setup-token` token, so the work counts against your plan's usage windows
+rather than an API bill. Tools, sandbox, scope rules, approvals, budgets, compaction and evidence
+are upstream's and work exactly as they do there.
 
-Everything else in this repository is upstream. The fork tracks `BaaRai/ARTEX` and keeps its own
-changes small so upstream releases merge cleanly; upstream's documentation applies as is
+Apart from the bridge, this is upstream ARTEX. The fork follows `BaaRai/ARTEX` and keeps its own
+diff small so new releases merge without a fight, and upstream's docs apply as written
 ([architecture](docs/ARCHITECTURE.md), [sandbox](docs/SANDBOX.md), [operations](docs/OPS.md)).
 
 ![Bridge deployment view](docs/diagrams/bridge-deployment.svg)
@@ -60,26 +62,49 @@ changes small so upstream releases merge cleanly; upstream's documentation appli
 
 ## Quick start (Docker)
 
+You need Docker with Compose v2 and buildx, and the Claude Code CLI on any machine with a browser
+(only to create the token).
+
 ```bash
 git clone https://github.com/cos7/ARTEX-claude-bughunter.git
 cd ARTEX-claude-bughunter
 cp .env.example .env
-#   POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN   as upstream
+# in .env: set POSTGRES_PASSWORD, and ARTEX_RUNNER_TOKEN to the output of `openssl rand -hex 32`
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
+docker compose logs artex | grep "Setup token"
 ```
 
-Then in the panel: **System → LLM Profiles → New**, format *Claude OAuth*. Run
-`claude setup-token` on a machine with a browser and paste the token into the profile's
-`CLAUDE_CODE_OAUTH_TOKEN` field; tokens live only in profiles (no server-wide token, no
-environment-only setup, never a machine `claude` login). The model picker lists what the
-Anthropic Models API returns for the token. The default model is `opus` at `high` effort;
-*Test connection* makes one real call. Bind the profile to the roles you want.
+Both build commands are needed: the runner starts a worker and an egress proxy per task from
+those images, and `docker compose up --build` does not build them. `./install.sh` does the same
+steps for you. Build from this checkout; `docker-compose.ghcr.yml` pulls upstream's images,
+which don't contain the bridge.
 
-From source: build the sidecar once (`cd sidecar/claude-bridge && npm ci && npm run build`,
-Node 22), get a token with `claude setup-token`, then follow upstream's [install guide](INSTALL.md).
-Details are in [docs/claude-oauth.md](docs/claude-oauth.md).
+On Docker Desktop (Windows or macOS) start with the Desktop overlay instead, or the `artex`
+container restarts in a loop on the isolation self-test, and keep the same `-f` pair for every
+later `docker compose` command
+([details](INSTALL.md#docker-desktop-on-windows-and-macos)):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
+```
+
+Then:
+
+1. Open http://localhost:8787, paste the setup token from the log and choose a password.
+2. Run `claude setup-token` and copy the token it prints.
+3. In **System → LLM**, add a profile with format **Claude OAuth** and paste the token into
+   `CLAUDE_CODE_OAUTH_TOKEN`. The token is only ever read from the profile: setting it in
+   `.env` or logging in `claude` on the server does nothing. The model list comes from the
+   Anthropic Models API; the default is `opus` at `high` effort.
+4. Click **Test connection** (one real call), activate the profile or bind it to the roles you
+   want, and start a task.
+
+Running from source instead: build the sidecar once with
+`cd sidecar/claude-bridge && npm ci && npm run build` (Node 22), then follow upstream's
+[install guide](INSTALL.md). Everything else about the bridge, including what happens when a
+usage window runs out, is in [docs/claude-oauth.md](docs/claude-oauth.md).
 
 ## What the fork changes
 
@@ -89,7 +114,7 @@ agent/claude_bridge*.go      claude-oauth provider: sessions, history diff, quot
 server/task_llm_wait.go      task waits on a held subscription, auto-resume after reset
 server/claude_usage.go       usage panel backend
 db/migrations_fork/          the fork's own schema track, applied after upstream's migrations
-docs/claude-oauth*.md        user guide, design notes (Chinese), implementation notes
+docs/claude-oauth*.md        user guide, plus design and implementation notes (Chinese)
 docs/diagrams/               diagrams, generated by gen_bridge_diagrams.py
 ```
 
