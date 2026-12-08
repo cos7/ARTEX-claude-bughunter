@@ -2,103 +2,85 @@
 
 <img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
 
-# ARTEX · Claude 订阅桥接
+# ARTEX · Claude 订阅桥接层
 
-**让 ARTEX 的智能体跑在你自己的 Claude 订阅上，不再按 token 付 API 费用。**
+**通过 Claude Agent SDK 让 [ARTEX](https://github.com/BaaRai/ARTEX) 运行在你的 Claude 订阅额度上，无需按 Token 计费的 API Key。**
 
-[English](README.md) · [桥接指南](docs/claude-oauth.md) · [Sidecar 协议](sidecar/claude-bridge/PROTOCOL.md) · [上游 ARTEX](https://github.com/BaaRai/ARTEX) · [安装指南](INSTALL.md)
+[English](README.md) · [桥接指南](docs/claude-oauth.md) · [Sidecar 协议](sidecar/claude-bridge/PROTOCOL.md) · [安装指南](INSTALL.md) · [上游 ARTEX](https://github.com/BaaRai/ARTEX)
 
 </div>
 
+---
 
-## 这是什么
+## 项目简介
 
-[ARTEX](https://github.com/BaaRai/ARTEX) 是一个自托管的渗透测试平台：planner 把目标拆成一个个小任务，
-沙箱里的 worker 用真实工具去打目标，每个发现都和证明它的流量绑在一起。上游支持 Anthropic 或
-OpenAI 兼容的 API，也支持本地 Ollama，而一次自主测试跑下来 token 消耗很大。
+[ARTEX](https://github.com/BaaRai/ARTEX) 是一个自托管的多智能体安全测试平台：Planner 负责把测试目标拆解为具体子任务，沙箱容器中的 Worker 调用工具执行验证，所有发现都与实际抓取的网络流量证据绑定。上游默认通过 Anthropic / OpenAI 兼容接口（或本地 Ollama）调用模型，长时间自动化运行会消耗大量按 Token 计费的 API 额度。
 
-这个 fork 让这些智能体改用 Claude 订阅。它加了一个 `claude-oauth` LLM 格式：ARTEX 的每个角色在
-[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 里各有一个会话，SDK 用
-`claude setup-token` 生成的 token 运行原版 Claude Code CLI，用量算进你订阅的额度窗口，不产生 API
-账单。工具、沙箱、范围规则、审批、预算、上下文压缩和证据链都是上游原样，用法和上游一致。
+本分支为 ARTEX 增加了一个 `claude-oauth` 模型接入层，让 Planner、Worker、主 Agent 和聊天会话可以直接使用个人 Claude 订阅运行。每个角色在 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 中维护独立会话，底层通过 `claude setup-token` 生成的凭据驱动原版 Claude Code CLI，推理消耗计入订阅计划的 5 小时与每周额度窗口，不产生额外的 API 账单。
 
-除了桥接，其余都是上游 ARTEX。fork 跟着 `BaaRai/ARTEX` 走，自己的改动尽量小，上游新版本合进来不费劲；
-上游文档照样适用（[架构](docs/ARCHITECTURE.md)、[沙箱](docs/SANDBOX.md)、[运维](docs/OPS.md)）。
+除这一层桥接外，其余部分均保持上游 ARTEX 原貌：工具调用、容器沙箱、范围约束、人工审批、预算控制、上下文压缩与证据链完全一致。代码改动尽量收敛以便随时合并上游更新，上游文档（[架构](docs/ARCHITECTURE.md)、[沙箱](docs/SANDBOX.md)、[运维](docs/OPS.md)）同样直接适用。
 
-![桥接部署图](docs/diagrams/bridge-deployment.svg)
+![桥接层部署视图](docs/diagrams/bridge-deployment.svg)
 
-## 桥接怎么工作
+## 工作机制
 
-- **Go provider + Node sidecar。** `agent/claude_bridge*.go` 启动 `sidecar/claude-bridge`，
-  通过 stdio 通信（JSON lines，[协议 v4](sidecar/claude-bridge/PROTOCOL.md)）。一个 sidecar
-  服务所有会话，每个活跃会话对应一个 Claude Code CLI 进程。
-- **保住 prompt 缓存。** ARTEX 每次调用都发送完整对话。provider 记住每个 SDK 会话已经收到的内容，
-  只转发新的那条用户消息（工具结果或文本）。遇到上下文压缩、工具集变化、任务恢复或会话不同步时，
-  开一个新会话，把历史作为转录重放。
-- **只用 ARTEX 的工具。** 主机工具以进程内 MCP server 的形式提供给 CLI（`mcp__artex__<name>`）；
-  CLI 自带的工具全部移除并按名字拒绝。工具调用会一直挂起，直到 ARTEX 走完它自己的沙箱和审批流程执行完。
-- **盯着额度，绝不悄悄花钱。** CLI 的限流事件驱动订阅暂停。限制窗口用到 90%、窗口用完、或者开始
-  走额外用量计费时，不再发起新调用：worker 停在干净的检查点，planner 暂停，任务超时计时停止，
-  额度重置后任务自动恢复。订阅上的工作不会切到别的配置。
-- **拒答回退。** 某一轮被安全机制拒绝时，这段对话切到同一订阅上的 `claude-opus-5`，用 ARTEX
-  自己的历史重建，去掉被拒的那条回复。
-- **用量面板。** 仪表盘显示每个订阅登录的五小时、每周和其他用量窗口，数据来自每次 Claude 响应附带的
-  限流报告。
+- **Go Provider + Node.js Sidecar**：`agent/claude_bridge*.go` 拉起 `sidecar/claude-bridge`，通过 stdio JSON Lines 通信（[协议 v4](sidecar/claude-bridge/PROTOCOL.md)）。单个 Sidecar 进程管理全部会话，每个活跃会话对应一个 Claude Code CLI 进程。
+- **会话复用与缓存保持**：ARTEX 每次调用都会重发完整对话历史，而 SDK 会话是有状态的。Provider 会记录每个会话已消费的消息摘要，常规轮次只增量转发新增的用户消息或工具结果，从而保住 Prompt Cache。当发生上下文压缩、工具集变更、任务恢复或会话失步时，自动新建会话并将历史以转录文本形式重放。
+- **仅暴露 ARTEX 工具**：宿主工具通过进程内 MCP Server（`mcp__artex__<name>`）注册给 CLI，CLI 自带的内置工具会被清空并按名称拉黑。模型发起工具调用后请求保持挂起，交由 ARTEX 按原有沙箱和审批流程执行完毕后再回填结果。
+- **额度挂起与自动续跑**：CLI 上报的限流事件会在当前限制窗口达到 90%、额度耗尽或开始计入付费额外用量时挂起该订阅凭据。正在进行的轮次跑完后，Worker 在干净的轮次边界暂停，Planner 与任务超时计时同步冻结；待窗口重置后任务自动恢复，不会切到按量计费的 API 配置。
+- **拒答回退**：当某一轮输出因模型安全限制以 `refusal` 结束时，该对话会在同一订阅下切换至 `claude-opus-5`，基于 ARTEX 保存的干净历史（不含被拒回复）重建会话继续执行。
+- **订阅用量面板**：控制台仪表盘直接利用每次 Claude 响应附带的限流报告，展示各订阅凭据的 5 小时、每周及分模型窗口使用率与重置时间，不额外发请求消耗额度。
 
-![一次工具调用及其后续](docs/diagrams/claude-bridge-sequence.svg)
+![单轮工具调用与续接流程](docs/diagrams/claude-bridge-sequence.svg)
 
-> 用订阅登录这样跑之前，先读 Anthropic 的[法律与合规页面](https://code.claude.com/docs/en/legal-and-compliance)
-> 和你订阅计划的条款。拿不准就用 API key 配置，ARTEX 的其他部分对任何 provider 都一样。
+> 使用订阅凭据运行前，请先阅读 Anthropic 的[法律与合规页面](https://code.claude.com/docs/en/legal-and-compliance)以及你所属订阅计划的服务条款。如有顾虑，可改用常规 API Key 配置，ARTEX 其余功能在任意 Provider 下行为一致。
 
 ## 快速开始（Docker）
 
-需要 Docker（Compose v2、buildx）和 Claude Code CLI。
+需要安装 Docker（含 Compose v2 与 Buildx）以及用于获取令牌的 Claude Code CLI。
 
 ```bash
 git clone https://github.com/cos7/ARTEX-claude-bughunter.git
 cd ARTEX-claude-bughunter
 cp .env.example .env
-# .env：POSTGRES_PASSWORD=<密码>，ARTEX_RUNNER_TOKEN=<openssl rand -hex 32 的输出>
+# 编辑 .env：填写 POSTGRES_PASSWORD=<密码> 与 ARTEX_RUNNER_TOKEN=<openssl rand -hex 32 的输出>
+
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
-docker compose logs artex | grep "Setup token"
+docker compose logs artex | grep -i "setup token"
 ```
 
-Docker Desktop（Windows、macOS）：把 `docker compose up -d` 换成下面这行，之后每条
-`docker compose` 命令都带上同样两个 `-f` 文件。
+在 **Docker Desktop（Windows 或 macOS）** 上运行时，启动及后续执行 `docker compose` 命令需叠加 `docker-compose.desktop.yml`：
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-`docker-compose.ghcr.yml` 拉的是不含桥接的上游镜像，按上面的方式本地构建。
+注：`docker-compose.ghcr.yml` 拉取的是不含桥接层的上游预构建镜像，请按上述命令在本地构建。
 
-1. 打开 http://localhost:8787，粘贴 setup token，设置密码。
-2. 运行 `claude setup-token`，复制 token。
-3. **System → LLM** → 新建配置，格式选 **Claude OAuth**，把 token 粘贴到
-   `CLAUDE_CODE_OAUTH_TOKEN`。
-4. **Test connection**，激活配置或绑定到角色，开始任务。
+1. 打开 `http://localhost:8787`，输入日志中的 Setup Token 并设置控制台密码。
+2. 在有浏览器的机器上运行 `claude setup-token`，复制输出的令牌。
+3. 进入 **System → LLM Profiles → New**，格式选择 **Claude OAuth**，将令牌粘贴至 `CLAUDE_CODE_OAUTH_TOKEN`。
+4. 点击 **Test connection** 测试连通性，将配置激活或绑定到对应角色后即可开始任务。
 
-从源码运行：`cd sidecar/claude-bridge && npm ci && npm run build`（Node 22），然后看 [INSTALL.md](INSTALL.md)。
-桥接细节：[docs/claude-oauth.md](docs/claude-oauth.md)。
+若从源码直接运行，需先编译一次 Sidecar（`cd sidecar/claude-bridge && npm ci && npm run build`，需 Node.js 22+），其余步骤见 [INSTALL.md](INSTALL.md)。桥接层详细说明见 [docs/claude-oauth.md](docs/claude-oauth.md)。
 
-## fork 改了哪些
+## 分支改动范围
 
-```
-sidecar/claude-bridge/       驱动 Claude Agent SDK 的 Node sidecar
-agent/claude_bridge*.go      claude-oauth provider：会话、历史差分、额度暂停、拒答回退
-server/task_llm_wait.go      订阅暂停时任务等待，重置后自动恢复
-server/claude_usage.go       用量面板后端
-db/migrations_fork/          fork 自己的数据库迁移，在上游迁移之后执行
-docs/claude-oauth*.md        用户指南，以及中文的设计和实现笔记
-docs/diagrams/               图，由 gen_bridge_diagrams.py 生成
+```text
+sidecar/claude-bridge/       驱动 Claude Agent SDK 的 Node.js Sidecar
+agent/claude_bridge*.go      claude-oauth Provider：会话管理、历史差分、额度挂起、拒答回退
+server/task_llm_wait.go      订阅挂起时的任务断点等待与重置后自动恢复
+server/claude_usage.go       仪表盘订阅用量面板后端接口
+db/migrations_fork/          独立于上游的分支数据库迁移脚本
+docs/claude-oauth*.md        桥接层使用指南及中文架构设计、实现笔记
+docs/diagrams/               架构图与状态机图（由 gen_bridge_diagrams.py 生成）
 ```
 
-fork 的数据库变更放在 `db/migrations_fork/`，有独立的编号和记录表（`fork_schema_migrations`），
-不会和上游的迁移冲突。
+分支专属的数据库结构变更存放在 `db/migrations_fork/` 下，使用独立的编号和记录表（`fork_schema_migrations`），在上游迁移完成后执行，不会与上游迁移冲突。
 
-## 同步上游
+## 同步上游更新
 
 ```bash
 git remote add upstream https://github.com/BaaRai/ARTEX.git
@@ -108,4 +90,4 @@ git merge upstream/main
 
 ## 许可证
 
-AGPL-3.0，与上游相同。见 [LICENSE](LICENSE)。
+遵循与上游一致的 AGPL-3.0 协议，详见 [LICENSE](LICENSE)。
